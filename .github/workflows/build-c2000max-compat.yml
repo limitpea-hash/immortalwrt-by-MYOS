@@ -222,9 +222,6 @@ jobs:
           make tools/install -j"$(nproc)" || make tools/install -j1 V=s
           make toolchain/install -j"$(nproc)" || make toolchain/install -j1 V=s
           make target/linux/prepare -j1 V=s
-          make kernel_oldconfig CONFIG_TARGET=subtarget V=s < <(yes "")
-          echo "=== Updated target/linux/mediatek/filogic/config-6.6 diff ==="
-          git diff target/linux/mediatek/filogic/config-6.6 || true
           make target/linux/compile -j"$(nproc)" || make target/linux/compile -j1 V=s
 
           KCFG=$(ls -1 build_dir/target-*/linux-mediatek_filogic/linux-6.6.*/.config | head -n 1)
@@ -240,12 +237,12 @@ jobs:
             '^CONFIG_SWP_EMULATION=y$' \
             '^CONFIG_CP15_BARRIER_EMULATION=y$' \
             '^CONFIG_SETEND_EMULATION=y$' \
-            '^# CONFIG_COMPAT_VDSO is not set$' \
             '^CONFIG_IP_SET=m$' \
             '^CONFIG_NETFILTER_XT_SET=m$' \
             '^CONFIG_TUN=[my]$'; do
             grep -Eq "$req" "$KCFG" || { echo "FAIL: kernel .config missing pattern: $req" >&2; exit 1; }
           done
+          ! grep -qx 'CONFIG_COMPAT_VDSO=y' "$KCFG" || { echo "FAIL: CONFIG_COMPAT_VDSO must not be enabled" >&2; exit 1; }
           echo "PASS: kernel ARM32 COMPAT + ipset + tun verified."
           df -h
 
