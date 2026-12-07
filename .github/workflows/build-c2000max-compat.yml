@@ -20,13 +20,13 @@ jobs:
     timeout-minutes: 360
 
     env:
-      TARGET: mediatek
-      SUBTARGET: filogic
-      DEVICE: nradio_c2000-max
-      BUILD_DIR: immortalwrt-c2000max
+      FW_TARGET: mediatek
+      FW_SUBTARGET: filogic
+      FW_DEVICE: nradio_c2000-max
+      FW_BUILD_DIR: immortalwrt-c2000max
       CCACHE_DIR: ${{ github.workspace }}/immortalwrt-c2000max/.ccache
       CCACHE_COMPRESS: "1"
-      CCACHE_MAXSIZE: 8G
+      CCACHE_MAXSIZE: 4G
 
     steps:
       - name: Free disk space
@@ -172,14 +172,15 @@ jobs:
               print("libffi Makefile already patched or context changed; skipping")
           PY
 
-      - name: Finalize .config (keep MYOS C2000MAX stock plugins + enable CI ccache/autoremove)
+      - name: Finalize .config (keep MYOS C2000MAX stock plugins + enable CI ccache)
         shell: bash
         working-directory: immortalwrt-c2000max
         run: |
           set -euo pipefail
-          # Preserve MYOS C2000MAX stock .config; enable ccache for CI speed.
-          sed -i '/^# CONFIG_CCACHE is not set$/d; /^CONFIG_CCACHE=/d' .config
+          # Preserve MYOS C2000MAX stock .config; enable DEVEL+CCACHE for CI speed.
+          sed -i '/^# CONFIG_DEVEL is not set$/d; /^CONFIG_DEVEL=/d; /^# CONFIG_CCACHE is not set$/d; /^CONFIG_CCACHE=/d' .config
           cat >> .config <<'EOF'
+          CONFIG_DEVEL=y
           CONFIG_CCACHE=y
           CONFIG_PACKAGE_kmod-ipt-ipset=y
           CONFIG_PACKAGE_ipset=y
@@ -194,6 +195,7 @@ jobs:
           EOF
           make defconfig
           for sym in \
+            CONFIG_CCACHE=y \
             CONFIG_TARGET_mediatek_filogic_DEVICE_nradio_c2000-max=y \
             CONFIG_PACKAGE_kmod-ipt-ipset=y \
             CONFIG_PACKAGE_ipset=y \
@@ -212,11 +214,13 @@ jobs:
           test -s dl/Xray-core-26.10.21.tar.gz
           find dl -size -1024c -exec ls -l {} \;
 
-      - name: Build tools, toolchain, and ARM32-compat kernel (fail-fast)
+      - name: Build tools, toolchain, ARM32-compat kernel, and MTK Wi-Fi 7 stack (fail-fast)
         shell: bash
         working-directory: immortalwrt-c2000max
         run: |
           set -euo pipefail
+          # Guard against env var collisions with MTK Makefiles (e.g. TARGET ?= LINUX).
+          test -z "${TARGET:-}"
           ccache -z
           make tools/ninja/compile -j1 V=s
           [ -x staging_dir/host/bin/ninja ]
@@ -245,6 +249,12 @@ jobs:
           done
           ! grep -qx 'CONFIG_COMPAT_VDSO=y' "$KCFG" || { echo "FAIL: CONFIG_COMPAT_VDSO must not be enabled" >&2; exit 1; }
           echo "PASS: kernel ARM32 COMPAT + ipset + tun verified."
+
+          echo "=== Fail-fast check: MTK Wi-Fi 7 drivers (warp -> mt_wifi7 -> mt_hwifi) ==="
+          make package/mtk/drivers/warp/compile -j"$(nproc)" V=s
+          make package/mtk/drivers/mt_wifi7/compile -j"$(nproc)" V=s
+          make package/mtk/drivers/mt_hwifi/compile -j"$(nproc)" V=s
+          echo "PASS: MTK Wi-Fi 7 driver stack compiled cleanly."
           df -h
 
       - name: Build full C2000MAX firmware
@@ -265,8 +275,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p artifact
-          FIRMWARE_DIR="bin/targets/${TARGET}/${SUBTARGET}"
-          SYSUPGRADE=$(find "$FIRMWARE_DIR" -maxdepth 1 -type f -name "*${DEVICE}*sysupgrade.bin" | head -n 1)
+          FIRMWARE_DIR="bin/targets/${FW_TARGET}/${FW_SUBTARGET}"
+          SYSUPGRADE=$(find "$FIRMWARE_DIR" -maxdepth 1 -type f -name "*${FW_DEVICE}*sysupgrade.bin" | head -n 1)
           [ -n "$SYSUPGRADE" ] && [ -f "$SYSUPGRADE" ] || { echo "sysupgrade.bin not found in $FIRMWARE_DIR"; ls -la "$FIRMWARE_DIR"; exit 1; }
 
           # Verify sysupgrade tar format and size (< 220 MiB official budget)
@@ -304,10 +314,10 @@ jobs:
           rm -rf "$TMP"
 
           cp -f "$SYSUPGRADE" artifact/
-          cp -f "$SYSUPGRADE" "artifact/${DEVICE}-compat-sysupgrade.bin"
+          cp -f "$SYSUPGRADE" "artifact/${FW_DEVICE}-compat-sysupgrade.bin"
           cp -f kernel-config-compat.txt artifact/
           cp -f kernel-6.6.config artifact/kernel-6.6.config
-          sha256sum artifact/* > "artifact/${DEVICE}-compat-sha256sums.txt"
+          sha256sum artifact/* > "artifact/${FW_DEVICE}-compat-sha256sums.txt"
           ls -lh artifact/
 
       - name: Upload firmware artifact
