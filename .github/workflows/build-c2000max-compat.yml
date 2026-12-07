@@ -24,7 +24,7 @@ jobs:
       SUBTARGET: filogic
       DEVICE: nradio_c2000-max
       BUILD_DIR: immortalwrt-c2000max
-      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_DIR: ${{ github.workspace }}/immortalwrt-c2000max/.ccache
       CCACHE_COMPRESS: "1"
       CCACHE_MAXSIZE: 8G
 
@@ -116,7 +116,7 @@ jobs:
         id: restore-ccache
         uses: actions/cache/restore@v4
         with:
-          path: .ccache
+          path: immortalwrt-c2000max/.ccache
           key: ${{ runner.os }}-c2000max-ccache-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             ${{ runner.os }}-c2000max-ccache-${{ github.ref_name }}-
@@ -209,6 +209,7 @@ jobs:
         run: |
           set -euo pipefail
           make download -j"$(nproc)" || make download -j1 V=s
+          test -s dl/Xray-core-26.10.21.tar.gz
           find dl -size -1024c -exec ls -l {} \;
 
       - name: Build tools, toolchain, and ARM32-compat kernel (fail-fast)
@@ -355,5 +356,5 @@ jobs:
         if: always()
         uses: actions/cache/save@v4
         with:
-          path: .ccache
+          path: immortalwrt-c2000max/.ccache
           key: ${{ steps.restore-ccache.outputs.cache-primary-key }}
