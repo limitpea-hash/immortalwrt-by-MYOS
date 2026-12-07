@@ -222,7 +222,7 @@ jobs:
           make tools/install -j"$(nproc)" || make tools/install -j1 V=s
           make toolchain/install -j"$(nproc)" || make toolchain/install -j1 V=s
           make target/linux/prepare -j1 V=s
-          yes "" | make target/linux/oldconfig V=s
+          make kernel_oldconfig CONFIG_TARGET=subtarget V=s < <(yes "")
           echo "=== Updated target/linux/mediatek/filogic/config-6.6 diff ==="
           git diff target/linux/mediatek/filogic/config-6.6 || true
           make target/linux/compile -j"$(nproc)" || make target/linux/compile -j1 V=s
