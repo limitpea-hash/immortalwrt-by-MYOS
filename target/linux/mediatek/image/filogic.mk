@@ -1046,7 +1046,7 @@ define Build/prepare-c2000max-rootfs
 		[ -d $(C2000MAX_MYOS_ROOTFS_DIR)/$${path} ] || { echo "C2000MAX missing public directory: $$path"; exit 1; }; \
 		chmod 0755 $(C2000MAX_MYOS_ROOTFS_DIR)/$${path} || exit 1; \
 	done
-	chmod 0400 $(C2000MAX_MYOS_ROOTFS_DIR)/usr/share/myos-nros/id_rsa.db
+	[ ! -f $(C2000MAX_MYOS_ROOTFS_DIR)/usr/share/myos-nros/id_rsa.db ] || chmod 0400 $(C2000MAX_MYOS_ROOTFS_DIR)/usr/share/myos-nros/id_rsa.db
 	python3 $(TOPDIR)/target/linux/mediatek/image/nradio-c2000-max/install-mwrt-packages.py $(C2000MAX_MYOS_ROOTFS_DIR) $(TOPDIR) kmod-usb-net-huawei-cdc-ncm kmod-qmi_wwan_s kmod-fs-msdos kmod-nls-cp932 kmod-nls-cp936 kmod-nls-cp950 kmod-bonding quectel-CM-5G tar mount-utils luci-app-openclash luci-app-passwall luci-i18n-passwall-zh-cn cpetools mwrt-openclash-core ipt2socks nftables kmod-nft-socket kmod-nft-tproxy kmod-nft-nat kmod-nf-reject kmod-nf-reject6 geoview haproxy shadowsocks-rust-sslocal shadowsocks-rust-ssserver shadowsocksr-libev-ssr-local shadowsocksr-libev-ssr-redir simple-obfs-client sing-box v2ray-plugin xray-core unzip
 	for service in openclash passwall passwall_server; do \
 		[ -x $(C2000MAX_MYOS_ROOTFS_DIR)/etc/init.d/$${service} ] || { echo "C2000MAX missing proxy init: $$service"; exit 1; }; \
@@ -1086,23 +1086,28 @@ define Build/prepare-c2000max-rootfs
 	done < $(TOPDIR)/target/linux/mediatek/image/nradio-c2000-max/rootfs-modes-202611061200.tsv
 	python3 $(TOPDIR)/target/linux/mediatek/image/install-myos-support.py \
 		$(C2000MAX_MYOS_ROOTFS_DIR) $(TOPDIR)/target/linux/mediatek/image/nradio-c2000-max
-	python3 $(TOPDIR)/../immortalwrt-mt798x-6.6/target/linux/mediatek/image/install-kunpeng-ai.py \
-		$(C2000MAX_MYOS_ROOTFS_DIR) $(STAGING_DIR_HOST)/bin/opkg --myos-runtime
-	# Add the C2000MAX factory WebUI and theme switch after the shared package overlays.
-	$(INSTALL_DIR) $(C2000MAX_MYOS_ROOTFS_DIR)/usr/lib/nros-2.3.9-webui \
-		$(C2000MAX_MYOS_ROOTFS_DIR)/www/luci-static/resources/view/myos-nros \
-		$(C2000MAX_MYOS_ROOTFS_DIR)/usr/share/luci/menu.d
-	$(CP) $(TOPDIR)/target/linux/mediatek/image/nradio-c2000-max/nros-2.3.9-webui/root/. \
-		$(C2000MAX_MYOS_ROOTFS_DIR)/usr/lib/nros-2.3.9-webui/
-	$(INSTALL_BIN) $(TOPDIR)/target/linux/mediatek/image/nradio-c2000-max/nros-2.3.9-webui/nros-max-webui.init \
-		$(C2000MAX_MYOS_ROOTFS_DIR)/etc/init.d/nros-max-webui
-	$(INSTALL_DATA) $(TOPDIR)/target/linux/mediatek/image/nradio-c2000-max/nros-2.3.9-webui/myos-theme-menu.json \
-		$(C2000MAX_MYOS_ROOTFS_DIR)/usr/share/luci/menu.d/myos-theme.json
-	$(INSTALL_DATA) $(TOPDIR)/target/linux/mediatek/image/nradio-c2000-max/nros-2.3.9-webui/myos-theme.js \
-		$(C2000MAX_MYOS_ROOTFS_DIR)/www/luci-static/resources/view/myos-nros/theme.js
-	chmod 0700 $(C2000MAX_MYOS_ROOTFS_DIR)/usr/lib/nros-2.3.9-webui/config $(C2000MAX_MYOS_ROOTFS_DIR)/usr/lib/nros-2.3.9-webui/uci
-	chmod 0600 $(C2000MAX_MYOS_ROOTFS_DIR)/usr/lib/nros-2.3.9-webui/config/luci
-	ln -sf ../init.d/nros-max-webui $(C2000MAX_MYOS_ROOTFS_DIR)/etc/rc.d/S99nros-max-webui
+	if [ -d $(TOPDIR)/../immortalwrt-mt798x-6.6/target/linux/mediatek/image/nradio-c5800-688/kunpeng-ai/packages/native ] && \
+		ls $(TOPDIR)/../immortalwrt-mt798x-6.6/target/linux/mediatek/image/nradio-c5800-688/kunpeng-ai/packages/native/*.ipk >/dev/null 2>&1; then \
+		python3 $(TOPDIR)/../immortalwrt-mt798x-6.6/target/linux/mediatek/image/install-kunpeng-ai.py \
+			$(C2000MAX_MYOS_ROOTFS_DIR) $(STAGING_DIR_HOST)/bin/opkg --myos-runtime; \
+	fi
+	# Add the C2000MAX factory WebUI and theme switch after the shared package overlays when present.
+	if [ -d $(TOPDIR)/target/linux/mediatek/image/nradio-c2000-max/nros-2.3.9-webui/root ]; then \
+		$(INSTALL_DIR) $(C2000MAX_MYOS_ROOTFS_DIR)/usr/lib/nros-2.3.9-webui \
+			$(C2000MAX_MYOS_ROOTFS_DIR)/www/luci-static/resources/view/myos-nros \
+			$(C2000MAX_MYOS_ROOTFS_DIR)/usr/share/luci/menu.d; \
+		$(CP) $(TOPDIR)/target/linux/mediatek/image/nradio-c2000-max/nros-2.3.9-webui/root/. \
+			$(C2000MAX_MYOS_ROOTFS_DIR)/usr/lib/nros-2.3.9-webui/; \
+		$(INSTALL_BIN) $(TOPDIR)/target/linux/mediatek/image/nradio-c2000-max/nros-2.3.9-webui/nros-max-webui.init \
+			$(C2000MAX_MYOS_ROOTFS_DIR)/etc/init.d/nros-max-webui; \
+		$(INSTALL_DATA) $(TOPDIR)/target/linux/mediatek/image/nradio-c2000-max/nros-2.3.9-webui/myos-theme-menu.json \
+			$(C2000MAX_MYOS_ROOTFS_DIR)/usr/share/luci/menu.d/myos-theme.json; \
+		$(INSTALL_DATA) $(TOPDIR)/target/linux/mediatek/image/nradio-c2000-max/nros-2.3.9-webui/myos-theme.js \
+			$(C2000MAX_MYOS_ROOTFS_DIR)/www/luci-static/resources/view/myos-nros/theme.js; \
+		chmod 0700 $(C2000MAX_MYOS_ROOTFS_DIR)/usr/lib/nros-2.3.9-webui/config $(C2000MAX_MYOS_ROOTFS_DIR)/usr/lib/nros-2.3.9-webui/uci; \
+		chmod 0600 $(C2000MAX_MYOS_ROOTFS_DIR)/usr/lib/nros-2.3.9-webui/config/luci; \
+		ln -sf ../init.d/nros-max-webui $(C2000MAX_MYOS_ROOTFS_DIR)/etc/rc.d/S99nros-max-webui; \
+	fi
 	$(STAGING_DIR_HOST)/bin/mksquashfs4 $(C2000MAX_MYOS_ROOTFS_DIR) $(C2000MAX_MYOS_ROOTFS) \
 		-nopad -noappend -root-owned -comp xz -Xpreset 9 -Xe -Xlc 0 -Xlp 2 -Xpb 2 \
 		-b 1048576 -no-xattrs \
