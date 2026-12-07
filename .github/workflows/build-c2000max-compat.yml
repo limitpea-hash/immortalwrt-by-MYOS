@@ -1,0 +1,362 @@
+name: Build C2000MAX MYOS (ARM32 COMPAT + ipset kmods)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - C2000MAX-compat
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build nradio_c2000-max (COMPAT)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 360
+
+    env:
+      TARGET: mediatek
+      SUBTARGET: filogic
+      DEVICE: nradio_c2000-max
+      BUILD_DIR: immortalwrt-c2000max
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_COMPRESS: "1"
+      CCACHE_MAXSIZE: 8G
+
+    steps:
+      - name: Free disk space
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /opt/ghc \
+            /usr/local/lib/android \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/share/swift \
+            /usr/local/share/boost \
+            /usr/local/lib/node_modules \
+            /usr/local/.ghcup
+          df -h
+
+      - name: Checkout C2000MAX-compat source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          path: immortalwrt-c2000max
+
+      - name: Checkout sibling MYOS main image helpers (install-kunpeng-ai)
+        uses: actions/checkout@v4
+        with:
+          repository: 561410590/immortalwrt-by-MYOS
+          ref: main
+          fetch-depth: 1
+          sparse-checkout: |
+            target/linux/mediatek/image
+          path: immortalwrt-mt798x-6.6
+
+      - name: Install build dependencies
+        shell: bash
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc btrfs-progs build-essential ca-certificates ccache clang cpio curl \
+            device-tree-compiler dosfstools e2fsprogs ecj f2fs-tools fastjar file \
+            flex bison g++ gawk gcc-multilib genisoimage gettext git help2man \
+            java-propose-classpath jq libc6-dev-i386 libelf-dev libfuse-dev \
+            libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev \
+            libncurses5-dev libncursesw5-dev libreadline-dev libssl-dev \
+            libyaml-dev msmtp ninja-build p7zip-full python3 python3-docutils \
+            python3-ply python3-pyelftools python3-setuptools qemu-utils rsync \
+            squashfs-tools subversion swig texinfo uglifyjs unzip wget xmlto \
+            zlib1g-dev zstd
+          ccache --version
+          ccache -M "${CCACHE_MAXSIZE}"
+
+      - name: Preserve bundled dl files before cache restore
+        shell: bash
+        working-directory: immortalwrt-c2000max
+        run: |
+          set -euo pipefail
+          if [ -d dl ]; then
+            mkdir -p ../dl-bundled-backup
+            cp -a dl/. ../dl-bundled-backup/
+          fi
+
+      - name: Restore dl cache
+        id: restore-dl-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: immortalwrt-c2000max/dl
+          key: ${{ runner.os }}-c2000max-dl-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ runner.os }}-c2000max-dl-${{ github.ref_name }}-
+            ${{ runner.os }}-c2000max-dl-
+
+      - name: Restore bundled dl files
+        shell: bash
+        working-directory: immortalwrt-c2000max
+        run: |
+          set -euo pipefail
+          mkdir -p dl
+          if [ -d ../dl-bundled-backup ]; then
+            cp -an ../dl-bundled-backup/. dl/
+          fi
+          ls -la dl/datconf-* || true
+
+      - name: Restore ccache
+        id: restore-ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ${{ runner.os }}-c2000max-ccache-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ runner.os }}-c2000max-ccache-${{ github.ref_name }}-
+            ${{ runner.os }}-c2000max-ccache-
+
+      - name: Index local committed feeds (preserve MYOS local modifications)
+        shell: bash
+        working-directory: immortalwrt-c2000max
+        run: |
+          set -euo pipefail
+          ./scripts/feeds update -i
+          ./scripts/feeds install -a
+          test -d feeds/luci/applications/luci-app-openclash
+          test -d feeds/luci/applications/luci-app-passwall
+          test -f ../immortalwrt-mt798x-6.6/target/linux/mediatek/image/install-kunpeng-ai.py
+
+      - name: Patch libffi feed for runner build (idempotent)
+        shell: bash
+        working-directory: immortalwrt-c2000max
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path('feeds/packages/libs/libffi/Makefile')
+          text = path.read_text()
+          old = "\n".join([
+              "\t$(CP) \\",
+              "\t\t$(PKG_BUILD_DIR)/$(GNU_TARGET_NAME)*/fficonfig.h \\",
+              "\t\t$(1)/usr/include/",
+              "",
+          ])
+          new = "\n".join([
+              "\tconf_h=''; \\",
+              "\tfor p in \\",
+              "\t\t$(PKG_BUILD_DIR)/$(GNU_TARGET_NAME)*/fficonfig.h \\",
+              "\t\t$(PKG_BUILD_DIR)/*/fficonfig.h \\",
+              "\t\t$(PKG_BUILD_DIR)/fficonfig.h; do \\",
+              "\t\tcase \"$$$$p\" in \\",
+              "\t\t\t*msvc_build*) continue ;; \\",
+              "\t\tesac; \\",
+              "\t\tif [ -f \"$$$$p\" ]; then \\",
+              "\t\t\tconf_h=\"$$$$p\"; \\",
+              "\t\t\tbreak; \\",
+              "\t\tfi; \\",
+              "\tdone; \\",
+              "\t[ -n \"$$$$conf_h\" ] && $(CP) \"$$$$conf_h\" $(1)/usr/include/",
+              "",
+          ])
+          if old in text:
+              path.write_text(text.replace(old, new, 1))
+              print("Patched feeds/packages/libs/libffi/Makefile")
+          else:
+              print("libffi Makefile already patched or context changed; skipping")
+          PY
+
+      - name: Finalize .config (keep MYOS C2000MAX stock plugins + enable CI ccache/autoremove)
+        shell: bash
+        working-directory: immortalwrt-c2000max
+        run: |
+          set -euo pipefail
+          # Preserve MYOS C2000MAX stock .config; enable ccache for CI speed.
+          sed -i '/^# CONFIG_CCACHE is not set$/d; /^CONFIG_CCACHE=/d' .config
+          cat >> .config <<'EOF'
+          CONFIG_CCACHE=y
+          CONFIG_PACKAGE_kmod-ipt-ipset=y
+          CONFIG_PACKAGE_ipset=y
+          CONFIG_PACKAGE_libipset=y
+          CONFIG_PACKAGE_kmod-tun=y
+          CONFIG_PACKAGE_iptables-nft=y
+          CONFIG_PACKAGE_ip6tables-nft=y
+          CONFIG_PACKAGE_iptables-mod-tproxy=y
+          CONFIG_PACKAGE_iptables-mod-extra=y
+          CONFIG_PACKAGE_iptables-mod-socket=y
+          CONFIG_PACKAGE_iptables-mod-nat-extra=y
+          EOF
+          make defconfig
+          for sym in \
+            CONFIG_TARGET_mediatek_filogic_DEVICE_nradio_c2000-max=y \
+            CONFIG_PACKAGE_kmod-ipt-ipset=y \
+            CONFIG_PACKAGE_ipset=y \
+            CONFIG_PACKAGE_libipset=y \
+            CONFIG_PACKAGE_kmod-tun=y \
+            CONFIG_PACKAGE_iptables-nft=y; do
+            grep -qx "$sym" .config || { echo "Missing required .config symbol: $sym" >&2; exit 1; }
+          done
+
+      - name: Download sources
+        shell: bash
+        working-directory: immortalwrt-c2000max
+        run: |
+          set -euo pipefail
+          make download -j"$(nproc)" || make download -j1 V=s
+          find dl -size -1024c -exec ls -l {} \;
+
+      - name: Build tools, toolchain, and ARM32-compat kernel (fail-fast)
+        shell: bash
+        working-directory: immortalwrt-c2000max
+        run: |
+          set -euo pipefail
+          ccache -z
+          make tools/ninja/compile -j1 V=s
+          [ -x staging_dir/host/bin/ninja ]
+          make tools/install -j"$(nproc)" || make tools/install -j1 V=s
+          make toolchain/install -j"$(nproc)" || make toolchain/install -j1 V=s
+          make target/linux/prepare -j1 V=s
+          yes "" | make target/linux/oldconfig V=s
+          echo "=== Updated target/linux/mediatek/filogic/config-6.6 diff ==="
+          git diff target/linux/mediatek/filogic/config-6.6 || true
+          make target/linux/compile -j"$(nproc)" || make target/linux/compile -j1 V=s
+
+          KCFG=$(ls -1 build_dir/target-*/linux-mediatek_filogic/linux-6.6.*/.config | head -n 1)
+          cp -f "$KCFG" kernel-6.6.config
+          echo "=== Verifying compiled kernel .config: $KCFG ==="
+          grep -E 'CONFIG_COMPAT|CONFIG_ARMV8_DEPRECATED|CONFIG_SWP_EMULATION|CONFIG_CP15_BARRIER_EMULATION|CONFIG_SETEND_EMULATION|CONFIG_KUSER_HELPERS|CONFIG_IP_SET=|CONFIG_NETFILTER_XT_SET=|CONFIG_TUN=' "$KCFG" | tee kernel-config-compat.txt
+          for req in \
+            '^CONFIG_COMPAT=y$' \
+            '^CONFIG_COMPAT_BINFMT_ELF=y$' \
+            '^CONFIG_COMPAT_32BIT_TIME=y$' \
+            '^CONFIG_KUSER_HELPERS=y$' \
+            '^CONFIG_ARMV8_DEPRECATED=y$' \
+            '^CONFIG_SWP_EMULATION=y$' \
+            '^CONFIG_CP15_BARRIER_EMULATION=y$' \
+            '^CONFIG_SETEND_EMULATION=y$' \
+            '^# CONFIG_COMPAT_VDSO is not set$' \
+            '^CONFIG_IP_SET=m$' \
+            '^CONFIG_NETFILTER_XT_SET=m$' \
+            '^CONFIG_TUN=[my]$'; do
+            grep -Eq "$req" "$KCFG" || { echo "FAIL: kernel .config missing pattern: $req" >&2; exit 1; }
+          done
+          echo "PASS: kernel ARM32 COMPAT + ipset + tun verified."
+          df -h
+
+      - name: Build full C2000MAX firmware
+        shell: bash
+        working-directory: immortalwrt-c2000max
+        run: |
+          set -o pipefail
+          if ! make -j"$(nproc)" V=s 2>&1 | tee build.log; then
+            echo "Parallel build failed; retrying single-threaded to capture exact failure..."
+            make -j1 V=s 2>&1 | tee -a build.log
+          fi
+          ccache -s | tee ccache.log
+          df -h
+
+      - name: Collect and verify firmware artifact
+        shell: bash
+        working-directory: immortalwrt-c2000max
+        run: |
+          set -euo pipefail
+          mkdir -p artifact
+          FIRMWARE_DIR="bin/targets/${TARGET}/${SUBTARGET}"
+          SYSUPGRADE=$(find "$FIRMWARE_DIR" -maxdepth 1 -type f -name "*${DEVICE}*sysupgrade.bin" | head -n 1)
+          [ -n "$SYSUPGRADE" ] && [ -f "$SYSUPGRADE" ] || { echo "sysupgrade.bin not found in $FIRMWARE_DIR"; ls -la "$FIRMWARE_DIR"; exit 1; }
+
+          # Verify sysupgrade tar format and size (< 220 MiB official budget)
+          [ "$(dd if="$SYSUPGRADE" bs=1 skip=257 count=5 2>/dev/null)" = "ustar" ] || { echo "Not a ustar sysupgrade tar!"; exit 1; }
+          SIZE=$(stat -c%s "$SYSUPGRADE")
+          echo "Firmware: $SYSUPGRADE ($SIZE bytes)"
+          [ "$SIZE" -le 230686720 ] || { echo "Firmware exceeds 220 MiB budget!"; exit 1; }
+
+          # Inspect kernel & rootfs inside final sysupgrade.bin
+          TMP=$(mktemp -d)
+          tar -xf "$SYSUPGRADE" -C "$TMP"
+          KERNEL_FILE=$(find "$TMP" -name kernel | head -n 1)
+          ROOT_FILE=$(find "$TMP" -name root | head -n 1)
+          [ -f "$KERNEL_FILE" ] && [ -f "$ROOT_FILE" ]
+
+          {
+            echo "=== FIT KERNEL HEADER ==="
+            ./staging_dir/host/bin/mkimage -l "$KERNEL_FILE"
+            echo "=== ROOTFS REQUIRED KMODS & TOOLS ==="
+            ./staging_dir/host/bin/unsquashfs4 -ll "$ROOT_FILE" | grep -E 'ip_set|xt_set|/tun\.ko|usr/sbin/ipset|usr/sbin/iptables-nft|modules\.d/.*ipset|modules\.d/.*tun'
+          } | tee artifact/rootfs-verification.txt
+
+          LISTING=$(./staging_dir/host/bin/unsquashfs4 -l "$ROOT_FILE")
+          for needle in \
+            'ip_set.ko' \
+            'ip_set_hash_ip.ko' \
+            'ip_set_hash_net.ko' \
+            'xt_set.ko' \
+            'tun.ko' \
+            'usr/sbin/ipset' \
+            'usr/sbin/iptables-nft' \
+            'etc/modules.d/49-ipt-ipset'; do
+            printf '%s\n' "$LISTING" | grep -q "$needle" || { echo "FAIL: missing $needle in final sysupgrade rootfs!" >&2; exit 1; }
+          done
+          rm -rf "$TMP"
+
+          cp -f "$SYSUPGRADE" artifact/
+          cp -f "$SYSUPGRADE" "artifact/${DEVICE}-compat-sysupgrade.bin"
+          cp -f kernel-config-compat.txt artifact/
+          cp -f kernel-6.6.config artifact/kernel-6.6.config
+          sha256sum artifact/* > "artifact/${DEVICE}-compat-sha256sums.txt"
+          ls -lh artifact/
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: firmware-nradio_c2000-max-compat
+          retention-days: 14
+          if-no-files-found: error
+          path: immortalwrt-c2000max/artifact/*
+
+      - name: Upload metadata artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: metadata-nradio_c2000-max-compat
+          retention-days: 14
+          if-no-files-found: warn
+          path: |
+            immortalwrt-c2000max/bin/targets/mediatek/filogic/*.manifest
+            immortalwrt-c2000max/bin/targets/mediatek/filogic/profiles.json
+            immortalwrt-c2000max/bin/targets/mediatek/filogic/sha256sums
+            immortalwrt-c2000max/bin/targets/mediatek/filogic/*buildinfo
+            immortalwrt-c2000max/target/linux/mediatek/filogic/config-6.6
+
+      - name: Upload logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-nradio_c2000-max-compat
+          retention-days: 14
+          if-no-files-found: warn
+          path: |
+            immortalwrt-c2000max/.config
+            immortalwrt-c2000max/build.log
+            immortalwrt-c2000max/ccache.log
+            immortalwrt-c2000max/kernel-config-compat.txt
+            immortalwrt-c2000max/logs/**
+
+      - name: Save dl cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: immortalwrt-c2000max/dl
+          key: ${{ steps.restore-dl-cache.outputs.cache-primary-key }}
+
+      - name: Save ccache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ${{ steps.restore-ccache.outputs.cache-primary-key }}
