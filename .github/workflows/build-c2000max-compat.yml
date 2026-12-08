@@ -299,7 +299,7 @@ jobs:
             ./staging_dir/host/bin/unsquashfs4 -ll "$ROOT_FILE" | grep -E 'ip_set|xt_set|/tun\.ko|usr/sbin/ipset|usr/sbin/iptables-nft|modules\.d/.*ipset|modules\.d/.*tun'
           } | tee artifact/rootfs-verification.txt
 
-          LISTING=$(./staging_dir/host/bin/unsquashfs4 -l "$ROOT_FILE")
+          ./staging_dir/host/bin/unsquashfs4 -l "$ROOT_FILE" > "$TMP/rootfs.list"
           for needle in \
             'ip_set.ko' \
             'ip_set_hash_ip.ko' \
@@ -309,15 +309,17 @@ jobs:
             'usr/sbin/ipset' \
             'usr/sbin/iptables-nft' \
             'etc/modules.d/49-ipt-ipset'; do
-            printf '%s\n' "$LISTING" | grep -q "$needle" || { echo "FAIL: missing $needle in final sysupgrade rootfs!" >&2; exit 1; }
+            grep -Fq "$needle" "$TMP/rootfs.list" || { echo "FAIL: missing $needle in final sysupgrade rootfs!" >&2; exit 1; }
           done
+          echo "PASS: all required ipset/tun/iptables-nft files verified in sysupgrade rootfs."
           rm -rf "$TMP"
 
-          cp -f "$SYSUPGRADE" artifact/
+          echo "Original filename: $(basename "$SYSUPGRADE")" >> artifact/rootfs-verification.txt
           cp -f "$SYSUPGRADE" "artifact/${FW_DEVICE}-compat-sysupgrade.bin"
           cp -f kernel-config-compat.txt artifact/
           cp -f kernel-6.6.config artifact/kernel-6.6.config
-          sha256sum artifact/* > "artifact/${FW_DEVICE}-compat-sha256sums.txt"
+          (cd artifact && sha256sum * > "../${FW_DEVICE}-compat-sha256sums.txt")
+          mv -f "${FW_DEVICE}-compat-sha256sums.txt" artifact/
           ls -lh artifact/
 
       - name: Upload firmware artifact
